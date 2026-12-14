@@ -13,3 +13,8 @@
 .terminal-navigation label{display:block;font-size:11px;color:#9aa8ba;margin-top:10px}.terminal-navigation select{display:block;margin-top:6px}.terminal-navigation :focus-visible{outline:2px solid #9cc4ff;outline-offset:2px}
 @media(max-width:700px){.terminal-navigation{flex-basis:112px;padding:8px 5px}.terminal-navigation button,.terminal-navigation select{font-size:11px}}
 @media(max-width:700px){.workspace-header{gap:12px;padding:10px 14px}.workspace-header nav{order:3;width:100%}.workspace-header nav button{flex:1}.workspace-account{gap:8px}.workspace-brand{font-size:15px}.connection-state{font-size:11px}}
+.account-check{border:1px solid #364258;border-radius:8px;background:#101b29;color:#e5eaf1;margin-bottom:16px;padding:14px 16px;font-size:13px;line-height:1.5}
+.account-check>div:first-child{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.account-check button{background:#a9edbc;color:#10231b;border:0;padding:9px 14px;border-radius:6px;cursor:pointer;font-weight:700}
+.account-check button:disabled{cursor:default;opacity:.55}.account-check p{color:#b2c1d3;margin:6px 0}
+.account-check .ok{color:#a9edbc}.account-check .failed{color:#ffb7b7}

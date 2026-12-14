@@ -71,3 +71,60 @@ test('combo workspace starts focused, preserves research across account views, a
     await act(async () => app.unmount()); host.remove(); localStorage.clear(); vi.unstubAllGlobals();
   }
 });
+
+test('saved keys survive a vault reload, and an order-read failure cannot hide holdings', async () => {
+  const { generateKeyPairSync, webcrypto } = await import('node:crypto');
+  const { default: App } = await import('../../src/App.jsx');
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('crypto', webcrypto);
+  const pem = generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' });
+  const fetcher = vi.fn(async (url, init) => {
+    if (url.includes('/markets?')) return Response.json({ markets: [] });
+    if (init.headers['KALSHI-ACCESS-KEY'] !== 'fixture-id') return new Response('', { status: 401 });
+    if (url.includes('/orders?')) return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+    if (url.includes('/balance')) return Response.json({ balance: 100 });
+    return Response.json({ market_positions: [{ ticker: 'DEMO-HOLDING', position_fp: '3.00' }] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const host = document.createElement('div'); document.body.append(host);
+  const app = createRoot(host);
+  const btn = name => [...host.querySelectorAll('button')].find(b => b.textContent.trim() === name);
+  const click = async el => act(async () => el.click());
+  const input = async (el, value) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const until = async ready => {
+    for (let i = 0; i < 100 && !ready(); i++) await act(async () => new Promise(resolve => setTimeout(resolve, 15)));
+    expect(!!ready()).toBe(true);
+  };
+  try {
+    await act(async () => app.render(<App />));
+    for (const field of host.querySelectorAll('input[type=password]')) await input(field, 'fixture-password');
+    await click(btn('CREATE VAULT'));
+    await until(() => btn('Key Vault'));
+    await click(btn('Key Vault'));
+    expect(btn('Test connection').disabled).toBe(true);
+    await input(host.querySelector('input[placeholder^="e.g. eea"]'), 'fixture-id');
+    await input(host.querySelector('textarea'), pem);
+    const saves = [...host.querySelectorAll('button')].filter(b => b.textContent === 'SAVE');
+    await click(saves[0]); await until(() => !saves[1].disabled);
+    expect(btn('Test connection').disabled).toBe(true);
+    await click(saves[1]); await until(() => !btn('Test connection').disabled);
+    expect(fetcher).not.toHaveBeenCalled();
+    await click(btn('🔒 LOCK'));
+    await input(host.querySelector('input[type=password]'), 'fixture-password');
+    await click(btn('UNLOCK')); await until(() => btn('Key Vault'));
+    await click(btn('Key Vault')); await click(btn('Test connection'));
+    await until(() => host.textContent.includes('Partial access'));
+    expect(host.textContent).toContain('Positions: OK');
+    expect(host.textContent).not.toContain('DEMO-HOLDING');
+    await click(btn('Live positions'));
+    await until(() => host.textContent.includes('DEMO-HOLDING'));
+    expect(host.textContent).toContain('Resting orders: HTTP 403');
+    expect(host.textContent).not.toContain('No resting orders');
+    expect(fetcher.mock.calls.every(([, opts]) => !opts.method || opts.method === 'GET')).toBe(true);
+  } finally {
+    await act(async () => app.unmount()); host.remove(); localStorage.clear(); vi.unstubAllGlobals();
+  }
+});

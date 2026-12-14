@@ -4,6 +4,8 @@ import { FeedbackModule, sessionTracker } from "./Feedback.jsx";
 import { PostponedModule } from "./Postponed.jsx";
 import { CombosModule } from "./Combos.jsx";
 import { ToolNavigation } from "./ToolNavigation.jsx";
+import { AccountCheck } from "./AccountCheck.jsx";
+import { isAccountRead, readAccount } from "./engine/account-read.js";
 import { ComboDashboard } from "./ComboDashboard.jsx";
 import { TicketModule } from "./Ticket.jsx";
 import { PositionsModule } from "./Positions.jsx";
@@ -787,7 +789,7 @@ const ESPN_PPD_LEAGUES = [
 ];
 
 const KEY_CONFIGS = [
-  { id: "kalshi_api_key", label: "Kalshi API Key", desc: "Required for placing orders. Generate at kalshi.com → Settings → API Keys.", required: true, multiline: false, placeholder: "e.g. eea82a0e-57b2-4bdf-..." },
+  { id: "kalshi_api_key", label: "Kalshi API Key ID", desc: "Paste only the Key ID from your Kalshi production account, not the key name or private key.", required: true, multiline: false, placeholder: "e.g. eea82a0e-57b2-4bdf-..." },
   { id: "kalshi_private_key", label: "Kalshi Private Key (RSA or Ed25519 PEM)", desc: "Used for request-signing on authenticated trading endpoints.", required: true, multiline: true, placeholder: "Paste the complete RSA or Ed25519 PEM, including BEGIN/END lines" },
   { id: "the_odds_api", label: "The Odds API ⭐ RECOMMENDED", desc: "FREE 500 req/month — theoddsapi.com — Powers the arbitrage scanner with odds from DraftKings, FanDuel, BetMGM, Caesars, PointsBet, BetRivers, Bovada, and 10+ more sportsbooks. Sign up takes 30 seconds, no credit card.", required: false, multiline: false, placeholder: "Your API key from theoddsapi.com..." },
   { id: "api_sports", label: "API-Sports (RapidAPI)", desc: "Free 100 req/day — api-sports.io — Deep stats, lineups, fixtures.", required: false, multiline: false, placeholder: "x-rapidapi-key..." },
@@ -874,12 +876,22 @@ function VaultProvider({ children }) {
     setLocked(true); setKeys({}); setCustomDefs([]); setMasterPw(null);
   }, []);
 
-  const saveVault = useCallback(async (pw, k, cd) => {
-    const enc = await encryptData({ keys: k, customDefs: cd, savedAt: new Date().toISOString() }, pw);
-    localStorage.setItem(vaultStorageKeyFor(profile), enc);
+  // Serialize encryption and storage: a slower first Save must never overwrite
+  // the next field when the two credentials are saved in quick succession.
+  const pendingSave = useRef(Promise.resolve());
+  const generation = useRef(0);
+  const saveVault = useCallback((pw, k, cd) => {
+    const version = generation.current;
+    const task = pendingSave.current.then(async () => {
+      const enc = await encryptData({ keys: k, customDefs: cd, savedAt: new Date().toISOString() }, pw);
+      if (version === generation.current) localStorage.setItem(vaultStorageKeyFor(profile), enc);
+    });
+    pendingSave.current = task.catch(() => {});
+    return task;
   }, [profile]);
 
   const unlock = useCallback(async (pw) => {
+    await pendingSave.current;
     const sk = vaultStorageKeyFor(profile);
     if (localStorage.getItem(sk)) {
       const data = await decryptData(localStorage.getItem(sk), pw);
@@ -897,7 +909,9 @@ function VaultProvider({ children }) {
 
   const setKey = useCallback(async (id, val) => {
     const next = { ...keys, [id]: val };
-    setKeys(next); await saveVault(masterPw, next, customDefs);
+    setKeys(next);
+    try { await saveVault(masterPw, next, customDefs); }
+    catch (error) { setKeys(current => current === next ? keys : current); throw error; }
   }, [keys, masterPw, customDefs, saveVault]);
 
   const removeKey = useCallback(async (id) => {
@@ -921,6 +935,7 @@ function VaultProvider({ children }) {
   }, [keys, customDefs, saveVault]);
 
   const destroyVault = useCallback(() => {
+    generation.current++;
     localStorage.removeItem(vaultStorageKeyFor(profile)); lock();
   }, [lock, profile]);
 
@@ -943,6 +958,7 @@ function VaultProvider({ children }) {
         const parsed = JSON.parse(e.target.result);
         if (!parsed.data) throw new Error("Invalid");
         localStorage.setItem(vaultStorageKeyFor(profile), parsed.data);
+        generation.current++;
         lock(); showToast("Vault imported — unlock with your password");
       } catch { showToast("Invalid vault file", "error"); }
     };
@@ -993,6 +1009,7 @@ function fmtTime(iso) { return iso ? new Date(iso).toLocaleString(undefined, { m
 
 // ─── Kalshi authenticated REST requests ───────────────────────
 async function kalshiAuthFetch(path, method, body, apiKeyId, privateKeyPem) {
+  if (isAccountRead(path, method)) return readAccount(path, apiKeyId, privateKeyPem);
   // The path sent to Kalshi must be the full API path (not the proxy path).
   // Signatures cover the path WITHOUT query params (per Kalshi's starter kit).
   const kalshiPath = "/trade-api/v2" + path.split("?")[0];
@@ -1201,6 +1218,7 @@ function VaultPage() {
   const [editVals, setEditVals] = useState({});
   const [showVals, setShowVals] = useState({});
   const [keyChecks, setKeyChecks] = useState({});
+  const [saving, setSaving] = useState(false);
   const [customName, setCustomName] = useState("");
   const [newPw, setNewPw] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
@@ -1213,7 +1231,7 @@ function VaultPage() {
     { name: "ESPN", note: "No key needed", ok: true },
     { name: "Kalshi Public", note: "No key needed", ok: true },
     { name: "TheSportsDB", note: "Free tier", ok: true },
-    { name: "Kalshi Trading", note: vault.keys.kalshi_api_key ? "Key set ✓" : "Need key", ok: !!vault.keys.kalshi_api_key },
+    { name: "Kalshi Trading", note: vault.keys.kalshi_api_key && vault.keys.kalshi_private_key ? "Keys saved" : "Need both keys", ok: !!(vault.keys.kalshi_api_key && vault.keys.kalshi_private_key) },
     ...["the_odds_api", "api_sports", "sportsdata_io", "balldontlie", "football_data_org"].map(id => {
       const cfg = KEY_CONFIGS.find(k => k.id === id);
       return { name: cfg?.label?.split("(")[0]?.trim() || id, note: vault.keys[id] ? "Key set ✓" : "Optional", ok: !!vault.keys[id] };
@@ -1251,7 +1269,8 @@ function VaultPage() {
 
         </details>
 
-        <p style={{ color: "#aab9ca", fontSize: 13, marginBottom: 16 }}>Add your Kalshi API Key ID and private key below. Save each field.</p>
+        <AccountCheck savedId={vault.keys.kalshi_api_key} savedPem={vault.keys.kalshi_private_key}
+          dirty={saving || ["kalshi_api_key", "kalshi_private_key"].some(id => getEdit(id).trim() !== (vault.keys[id] || ""))} />
         {/* API Keys */}
         <div style={{ fontSize: 9, color: "#3a4f6f", fontWeight: 800, letterSpacing: 1.2, textTransform: "uppercase", marginBottom: 10 }}>API KEYS</div>
         {KEY_CONFIGS.map(cfg => {
@@ -1275,7 +1294,14 @@ function VaultPage() {
                   placeholder={cfg.placeholder} style={{ ...S.inp, fontSize: 12 }} />
               )}
               <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
-                <button onClick={async () => { const v = getEdit(cfg.id)?.trim(); if (v) { await vault.setKey(cfg.id, v); vault.showToast(`${cfg.label} saved`); } }}
+                <button disabled={saving} onClick={async () => {
+                  const v = getEdit(cfg.id)?.trim();
+                  if (!v) return vault.showToast("Enter a value before saving.", "error");
+                  setSaving(true);
+                  try { await vault.setKey(cfg.id, v); vault.showToast(cfg.label + " saved"); }
+                  catch { vault.showToast("Could not save to browser storage. Check available space and retry.", "error"); }
+                  finally { setSaving(false); }
+                }}
                   style={{ background: "linear-gradient(135deg,#00e8a4,#00c48c)", border: "none", borderRadius: 5, padding: "5px 14px", color: "#050910", fontSize: 10, fontWeight: 800, cursor: "pointer", ...S.m }}>SAVE</button>
                 {["kalshi_private_key", "mentor_kalshi_private_key"].includes(cfg.id) && <button onClick={async () => {
                   setKeyChecks(p => ({ ...p, [cfg.id]: "Testing locally…" }));

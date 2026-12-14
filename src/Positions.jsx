@@ -32,54 +32,77 @@ export function PositionsModule({ S, Badge, TBtn, Empty, Pulse, showToast, authF
   const [orders, setOrders] = useState([]);
   const [marks, setMarks] = useState({});             // ticker -> market payload
   const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState(null);
+  const [errors, setErrors] = useState({});
   const [lastSync, setLastSync] = useState(null);
-  const timerRef = useRef(null);
+  const activeRun = useRef(null);
+  const client = useRef(authFetch);
+  client.current = authFetch;
 
   const refresh = useCallback(async () => {
+    if (activeRun.current) return;
+    const run = {};
+    activeRun.current = run;
+    const current = () => activeRun.current === run;
+    const read = client.current;
     setLoading(true);
-    try {
-      // Balance + positions + resting orders (all authenticated).
-      const [bd, od] = await Promise.all([
-        authFetch(BALANCE_PATH, "GET", null),
-        authFetch(`${ORDERS_LIST_PATH}?status=resting&limit=200`, "GET", null),
-      ]);
-      setBal(normalizeBalance(bd));
-      setOrders((od.orders || []).map(normalizeOrder).filter(o => o.id));
-      let cursor = "", raw = [];
-      for (let i = 0; i < 5; i++) {
-        const pd = await authFetch(`${POSITIONS_PATH}?count_filter=position&limit=200${cursor ? `&cursor=${cursor}` : ""}`, "GET", null);
-        raw.push(...(pd.market_positions || []));
-        cursor = pd.cursor || "";
-        if (!cursor) break;
+    // Each section can succeed on its own. Never present a failed read as
+    // an empty account or keep an actionable order list after a failed refresh.
+    async function section(name, load, clear) {
+      try {
+        await load();
+        if (current()) setErrors(prev => ({ ...prev, [name]: null }));
+      } catch (error) {
+        if (!current()) return;
+        clear();
+        setErrors(prev => ({ ...prev, [name]: error.message || 'Request failed' }));
       }
-      const pos = raw.map(normalizePosition).filter(p => p.count > 0);
-      // Mark every position off the public markets endpoint (batched).
-      const tickers = [...new Set(pos.map(p => p.ticker))];
-      const mk = {};
-      for (let i = 0; i < tickers.length; i += 20) {
-        try {
-          const d = await jfetch(`${apiBase}/markets?tickers=${tickers.slice(i, i + 20).join(",")}&limit=20`);
-          for (const m of d.markets || []) mk[m.ticker] = m;
-        } catch { /* transient */ }
-        if (i + 20 < tickers.length) await new Promise(r => setTimeout(r, 150));
-      }
-      setMarks(mk);
-      setPositions(pos.map(p => ({ ...p, ...markPosition(p, mk[p.ticker]), avg: avgCost(p), title: mk[p.ticker]?.title || mk[p.ticker]?.yes_sub_title || "" })));
-      setErr(null);
-      setLastSync(new Date());
-    } catch (e) {
-      setErr(e.message);
-      if (!/Key Vault|API Key/i.test(e.message)) showToast(`Portfolio refresh failed: ${e.message}`, "error");
     }
-    setLoading(false);
-  }, [authFetch, apiBase, showToast]);
+    await Promise.all([
+      section('Balance', async () => {
+        const data = await read(BALANCE_PATH, "GET", null);
+        if (current()) setBal(normalizeBalance(data));
+      }, () => setBal(null)),
+      section('Resting orders', async () => {
+        const data = await read(ORDERS_LIST_PATH + "?status=resting&limit=200", "GET", null);
+        if (current()) setOrders(data.orders.map(normalizeOrder).filter(o => o.id));
+      }, () => setOrders([])),
+      section('Positions', async () => {
+        let cursor = "", raw = [];
+        for (let i = 0; i < 5 && current(); i++) {
+          const query = "?count_filter=position&limit=200" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+          const data = await read(POSITIONS_PATH + query, "GET", null);
+          raw.push(...data.market_positions);
+          cursor = data.cursor || "";
+          if (!cursor) break;
+        }
+        if (!current()) return;
+        const pos = raw.map(normalizePosition).filter(p => p.count > 0);
+        const mk = {};
+        const rows = () => pos.map(p => ({ ...p, ...markPosition(p, mk[p.ticker]), avg: avgCost(p), title: mk[p.ticker]?.title || mk[p.ticker]?.yes_sub_title || "" }));
+        // Holdings are useful immediately, even if public market marks are slow.
+        setMarks({}); setPositions(rows()); setLastSync(new Date());
+        setErrors(prev => ({ ...prev, Positions: null }));
+        const tickers = [...new Set(pos.map(p => p.ticker))];
+        for (let i = 0; i < tickers.length && current(); i += 20) {
+          try {
+            const d = await jfetch(apiBase + "/markets?tickers=" + tickers.slice(i, i + 20).map(encodeURIComponent).join(",") + "&limit=20");
+            for (const m of d.markets || []) mk[m.ticker] = m;
+          } catch { /* Missing public prices do not invalidate account access. */ }
+          if (i + 20 < tickers.length) await new Promise(r => setTimeout(r, 150));
+        }
+        if (current()) { setMarks(mk); setPositions(rows()); }
+      }, () => { setPositions(null); setMarks({}); setLastSync(null); }),
+    ]);
+    if (current()) { activeRun.current = null; setLoading(false); }
+  }, [apiBase]);
 
   useEffect(() => {
-    refresh();
-    timerRef.current = setInterval(refresh, 30000);
-    return () => clearInterval(timerRef.current);
-  }, []); // eslint-disable-line
+    // StrictMode mounts effects twice in development. Only the surviving
+    // effect should start a real request.
+    const initial = setTimeout(refresh, 0);
+    const timer = setInterval(refresh, 30000);
+    return () => { clearTimeout(initial); clearInterval(timer); activeRun.current = null; };
+  }, [refresh]);
 
   const cancelOrder = useCallback(async (o) => {
     try {
@@ -95,7 +118,7 @@ export function PositionsModule({ S, Badge, TBtn, Empty, Pulse, showToast, authF
   const sorted = useMemo(() => positions ? [...positions].sort((a, b) => (b.value ?? b.exposure ?? 0) - (a.value ?? a.exposure ?? 0)) : null, [positions]);
 
   const th = { ...S.th }; const td = { ...S.td };
-  const needKeys = err && /Key Vault|API Key/i.test(err);
+
 
   return (
     <div style={{ ...S.panel, height: "100%" }}>
@@ -104,12 +127,15 @@ export function PositionsModule({ S, Badge, TBtn, Empty, Pulse, showToast, authF
           <span style={S.title}>💼 Positions</span>
           {summary && <Badge c="#00e8a4">{summary.open} OPEN</Badge>}
           {orders.length > 0 && <Badge c="#e8c547">{orders.length} RESTING</Badge>}
-          {lastSync && <span style={{ fontSize: 9, color: "#3a4f6f", ...S.m }}>synced {lastSync.toLocaleTimeString()}</span>}
+          {lastSync && <span style={{ fontSize: 9, color: "#3a4f6f", ...S.m }}>positions synced {lastSync.toLocaleTimeString()}</span>}
         </div>
         <TBtn onClick={refresh} active={loading}>{loading ? "SYNCING…" : "⟳ REFRESH"}</TBtn>
       </div>
       <div style={{ flex: 1, overflow: "auto" }}>
-        {needKeys ? <Empty icon="🔐" text={err} /> : <>
+        {Object.entries(errors).filter(([, message]) => message).map(([name, message]) =>
+          <div role="alert" key={name} style={{ padding: "10px 16px", fontSize: 13, lineHeight: 1.5, color: "#ffb7b7", background: "#32232c" }}>
+            <strong>{name}:</strong> {message}
+          </div>)}
 
         {/* Summary cards */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 1, background: "#14203a", borderBottom: "1px solid #14203a" }}>
@@ -130,7 +156,7 @@ export function PositionsModule({ S, Badge, TBtn, Empty, Pulse, showToast, authF
         {/* Open positions */}
         <div style={{ padding: "10px 16px", borderBottom: "1px solid #14203a" }}>
           <div style={{ fontSize: 9, color: "#00e8a4", fontWeight: 800, letterSpacing: 1, marginBottom: 6 }}>OPEN POSITIONS — MARKED TO EXIT PRICE</div>
-          {!sorted ? <Empty icon="⏳" text={loading ? "Syncing portfolio…" : "Refresh to load positions"} /> :
+          {!sorted ? <Empty icon="⏳" text={errors.Positions ? "Positions unavailable" : loading ? "Syncing portfolio…" : "Refresh to load positions"} /> :
             !sorted.length ? <Empty icon="💼" text="No open positions" /> :
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead><tr>{["Market", "Side", "Qty", "Avg cost", "Mark", "Value", "Unrealized", "Realized", "Fees", ""].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
@@ -157,7 +183,7 @@ export function PositionsModule({ S, Badge, TBtn, Empty, Pulse, showToast, authF
         {/* Resting orders */}
         <div style={{ padding: "10px 16px" }}>
           <div style={{ fontSize: 9, color: "#e8c547", fontWeight: 800, letterSpacing: 1, marginBottom: 6 }}>RESTING ORDERS</div>
-          {!orders.length ? <Empty icon="📭" text="No resting orders" /> :
+          {!orders.length ? <Empty icon="📭" text={errors["Resting orders"] ? "Resting orders unavailable" : loading ? "Checking orders…" : "No resting orders"} /> :
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead><tr>{["Market", "Order", "Filled", "Age", ""].map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
               <tbody>{orders.map(o => (
@@ -170,7 +196,6 @@ export function PositionsModule({ S, Badge, TBtn, Empty, Pulse, showToast, authF
                 </tr>))}</tbody>
             </table>}
         </div>
-        </>}
       </div>
     </div>
   );

@@ -84,7 +84,7 @@ Paper trading, with Saved drafts alongside it. Search, OI, expiration, volume,
 and sort remain visible. More filters, Search details, and Data options contain
 secondary controls. Quotes & model assumptions contains RFQs and manual quotes.
 
-Connection and Live positions are in the app header. Visiting either preserves
+Key Vault and Live positions are in the app header. Visiting either preserves
 the combo catalog, selected hedge, filters, and drafts in this session. Active
 scans are interrupted and automatic paper monitoring pauses when leaving Combos;
 it does not restart automatically on return. More → Other tools opens the
@@ -130,3 +130,28 @@ a full ticker or suffix is entered, Load/Reload markets and Search more also
 route to lookup instead of loading pages. Text searches still filter the loaded
 catalog. The 9,600-instrument discovery cap applies only to broad scanning;
 it does not prevent a direct lookup from using the reserved catalog space.
+
+
+### Check a saved Kalshi account
+
+Use the same browser, profile, and address where the vault was created (normally
+http://127.0.0.1:5174). Closing and reopening the vault does not move it between
+localhost, 127.0.0.1, or different ports. In **Key Vault**, save the API Key ID
+and the matching private key from the same Kalshi production key. Do not use
+a key name or demo credentials. **Test signing** checks the private key field
+offline; **Test connection** uses the saved pair for three read-only production
+requests. It does not place orders or display balances, orders, or holdings.
+
+- HTTP 401: verify the active production key pair and synchronize the computer
+  clock if the report indicates a time difference.
+- HTTP 403: check account read access and any access restrictions.
+- Proxy or network failure: restart the local server and run
+  `npm run diagnose:kalshi` for a separate public connectivity check.
+- Partial access: Live positions loads each section independently. A failed
+  orders or balance request no longer blocks holdings.
+
+For troubleshooting, share only the status lines, never vault screenshots,
+keys, signatures, or headers. The account endpoints, signatures and separate
+production/demo credentials are documented at
+https://docs.kalshi.com/getting_started/quick_start_authenticated_requests
+and https://docs.kalshi.com/getting_started/api_environments.
